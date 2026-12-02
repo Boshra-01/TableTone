@@ -3,14 +3,20 @@ from datetime import datetime
 from google import genai
 from google.genai import errors
 
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+
 from query_menu import check_allergen
-from reservations import check_availability
+from reservations import check_availability, save_reservation
+
+from datetime import date, datetime, time
+from pydantic import BaseModel, StrictBool
 
 
-API_KEY = "ACTUAL-API-KEY"
+API_KEY = "YOUR_GEMINI_API_KEY_HERE"  
 MODEL = "gemini-3.5-flash-lite"
 
-# These descriptions tell Gemini which lookups it can ask Python to run.
+# These descriptions tell Gemini which lookups it can ask Python to run:
 TOOLS = [
     {
         "type": "function",
@@ -43,13 +49,13 @@ TOOLS = [
 
 
 def run_tool(tool_name, arguments):
-    # Gemini chooses a lookup. Python checks the inputs and runs it.
+    # Gemini chooses a lookup. Python checks the inputs and runs it:
     if tool_name == "check_availability":
         date = arguments.get("reservation_date")
         time = arguments.get("reservation_time")
         party_size = arguments.get("party_size")
 
-        # Catch invalid dates or times before querying SQLite.
+        # Catch invalid dates or times before querying SQLite:
         try:
             slot = datetime.strptime(f"{date} {time}", "%Y-%m-%d %H:%M")
         except ValueError:
@@ -85,7 +91,7 @@ def run_tool(tool_name, arguments):
 
         result = check_allergen(dish_name, allergen)
 
-        # If there is no record, explain that we can't verify the answer.
+        # If there is no record, explain that I can't verify the answer:
         if not result["record_found"]:
             return (
                 "I can't verify that from our records. "
@@ -116,7 +122,7 @@ def run_tool(tool_name, arguments):
 
 
 def answer_question(client, question):
-    # Combine the instructions with whatever the customer typed.
+    # Combine the instructions with whatever the customer typed:
     prompt = (
         "Route customer questions for a restaurant demo. "
         "You are a friendly restaurant phone concierge for TableTone. "
@@ -146,8 +152,9 @@ def answer_question(client, question):
         elif getattr(step, "text", None):
             # Keep Gemini's text when it replies directly, such as to "hello."
             replies.append(step.text)
-        if not replies and interaction.output_text:
-            return interaction.output_text
+
+    if not replies and interaction.output_text:
+        return interaction.output_text
 
     if not replies:
         return (
@@ -156,6 +163,43 @@ def answer_question(client, question):
         )
 
     return "\n".join(replies)
+
+## FAST API SETUP:
+app = FastAPI(title="TableTone")
+
+
+class AskRequest(BaseModel):
+    # The request should have one field named "question" that contains text.
+    question: str
+
+
+@app.post("/ask")
+def ask(request: AskRequest):
+    # Read the question from the request and remove extra spaces.
+    question = request.question.strip()
+
+    if not question:
+        raise HTTPException(status_code=400, detail="Please type a question.")
+
+    # The terminal key check is skipped when Uvicorn imports this file.
+    if not API_KEY.strip() or API_KEY == "PASTE_YOUR_GEMINI_API_KEY_HERE":
+        raise HTTPException(
+            status_code=503,
+            detail="Add your Gemini API key in app.py.",
+        )
+
+    try:
+        # Reuse the same function that answers questions in the terminal.
+        with genai.Client(api_key=API_KEY) as client:
+            reply = answer_question(client, question)
+    except errors.APIError as error:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Gemini request failed. Gemini status: {error.code}",
+        ) from error
+
+    return {"reply": reply}
+
 
 
 if __name__ == "__main__":
@@ -176,9 +220,9 @@ if __name__ == "__main__":
     except errors.APIError as error:
         print(f"\nGemini API request failed. Status: {error.code}")
 
-# QUESTIONS TO TRY?
+# QUESTIONS TO TRY -->>>
 # Good Morning!
-# Do you have room for two on June 15, 2030 at 7:30 p.m., 
+# Do you have room for two on June 15, 2030 at 7:30 p.m.,
 # Does Pesto Pasta contain milk?
 # Does Lemon Sorbet contain peanut?
 # Do you have room for two on June 15, 2030 at 7:30 p.m., and does Pesto Pasta contain milk?
